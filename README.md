@@ -1,11 +1,12 @@
 # AI Usage Monitor
 
-A tiny macOS **menu bar** app that shows your **Claude** and **ChatGPT** usage as
-live percentages with reset times — the same numbers `/usage` shows inside Claude
-Code and `/status` shows inside Codex — without opening a terminal.
+A tiny macOS **menu bar** app that shows your **Claude**, **ChatGPT**, and
+**GitHub Copilot** usage as live percentages with reset times — the same numbers
+`/usage` shows inside Claude Code and `/status` shows inside Codex — without
+opening a terminal.
 
 ```
-C 67% · G 7%
+C 67% · G 7% · P 12%
 ```
 
 It picks up whichever providers are already signed in on your Mac. With only one,
@@ -28,16 +29,20 @@ colored gradient bar (green → amber → red as it fills) with its reset time:
 - **ChatGPT** — the primary and secondary rate-limit windows for your plan
   (labelled by length, e.g. *Monthly* or *5-hour*), plus code-review limits and a
   credit balance when your account has them.
+- **Copilot** — the monthly quotas your plan meters: *Premium requests* on paid
+  plans; *Chat* and *Completions* on Copilot Free. Each row shows the count used
+  (e.g. `45/300 used`) and any overage. Unlimited quotas are left out.
 
-It notifies you once per window when any bucket crosses 90%. The two providers are
-polled independently: one being signed out, expired, or rate-limited never affects
-the other.
+It notifies you once per window when any bucket crosses 90%. Providers are polled
+independently: one being signed out, expired, or rate-limited never affects the
+others.
 
-> **Unofficial project — not affiliated with Anthropic or OpenAI.** This is an
-> independent utility, not affiliated with, endorsed by, or sponsored by either.
-> "Claude", "Claude Code", and "Anthropic" are trademarks of Anthropic PBC;
-> "ChatGPT", "Codex", and "OpenAI" are trademarks of OpenAI — used here only to
-> describe what the software works with. It reads **undocumented** usage endpoints
+> **Unofficial project — not affiliated with Anthropic, OpenAI, or GitHub.** This
+> is an independent utility, not affiliated with, endorsed by, or sponsored by any
+> of them. "Claude", "Claude Code", and "Anthropic" are trademarks of Anthropic
+> PBC; "ChatGPT", "Codex", and "OpenAI" are trademarks of OpenAI; "GitHub" and
+> "Copilot" are trademarks of GitHub, Inc. — used here only to describe what the
+> software works with. It reads **undocumented** usage endpoints
 > and reuses the public Claude Code OAuth client id, so it may break at any time
 > and could conflict with either provider's terms of service. Use it **at your own
 > risk**. It authenticates only with the logins already on your Mac and sends each
@@ -46,14 +51,15 @@ the other.
 ## Settings
 
 Open **Settings…** from the menu (or ⌘,). The app never signs you in — credentials
-come from Claude Code and the ChatGPT app / Codex CLI — so the pane is about what
-was detected and how it's polled:
+come from Claude Code, the ChatGPT app / Codex CLI, and a Copilot editor plugin or
+the GitHub CLI — so the pane is about what was detected and how it's polled:
 
 - **Per provider:** whether it was detected, which credential it's reading, and the
   account it last saw. Untick one to hide it from the menu bar entirely.
 - **Custom path:** point a provider at a non-default credential location, for
   setups using `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or a credentials file rather
-  than the Keychain.
+  than the Keychain. For Copilot this can be an `apps.json`/`hosts.json`, a gh
+  `hosts.yml`, or a file containing just a GitHub token.
 - **Refresh every N minutes** (default 10, clamped 1–120) and **notify at N%**
   (default 90, clamped 1–100). The threshold also drives the colour ramp, so a bar
   turns red exactly when it would notify you.
@@ -66,8 +72,12 @@ was detected and how it's polled:
     credential it stores in your Keychain.
   - **ChatGPT desktop app** or **Codex CLI** signed in — the app reads (never
     writes) the credential at `~/.codex/auth.json`.
+  - **GitHub Copilot** on your GitHub account, plus one of: a Copilot editor
+    plugin that keeps its login in `~/.config/github-copilot/` (Vim/Neovim,
+    JetBrains, Xcode), or the **GitHub CLI** signed in (`gh auth login`). The
+    app reads (never writes) that token.
 
-  No API key or extra token is needed for either, and you can have both.
+  No API key or extra token is needed, and you can have any combination.
 - Building from source additionally needs the **Xcode Command Line Tools**
   (`xcode-select --install`).
 
@@ -158,6 +168,23 @@ scoped weekly buckets; and a `spend` block with the pay-as-you-go credit balance
 Nothing is stored except what Claude Code already keeps in your Keychain, and the
 token is sent only to Anthropic's own hosts.
 
+For **Copilot**, the app reads a GitHub token from, in order: a custom path, the
+Copilot editor plugins' `~/.config/github-copilot/apps.json` / `hosts.json`, the
+GitHub CLI's Keychain item (`gh:github.com`), or gh's plaintext
+`~/.config/gh/hosts.yml`. It calls the quota endpoint the Copilot editor
+extensions use:
+
+```http
+GET https://api.github.com/copilot_internal/user
+Authorization: token <github-oauth-token>
+```
+
+Each entry under `quota_snapshots` (`premium_interactions`, `chat`,
+`completions`) carries an `entitlement`, `remaining`, `percent_remaining`, and an
+`unlimited` flag; `quota_reset_date_utc` is the monthly reset. A GitHub account
+without Copilot, or with nothing metered, gets no Copilot section. The token is
+sent only to `api.github.com`.
+
 ## Configuration
 
 Defaults live at the top of [`main.swift`](main.swift):
@@ -192,8 +219,9 @@ No pressure at all — even telling a friend means a lot. Thank you! 🙏
 
 ## Privacy, terms & security
 
-This app has no servers and collects nothing — it reads the Claude Code and
-ChatGPT/Codex logins already on your Mac and talks only to Anthropic and OpenAI. See [PRIVACY.md](PRIVACY.md),
+This app has no servers and collects nothing — it reads the Claude Code,
+ChatGPT/Codex, and GitHub logins already on your Mac and talks only to Anthropic,
+OpenAI, and GitHub. See [PRIVACY.md](PRIVACY.md),
 [TERMS.md](TERMS.md), and [SECURITY.md](SECURITY.md). Contributions welcome — see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 

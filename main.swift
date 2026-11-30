@@ -16,6 +16,14 @@ let TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 let OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 let CODEX_AUTH_PATH  = (NSHomeDirectory() as NSString).appendingPathComponent(".codex/auth.json")
 
+// GitHub Copilot — the quota endpoint the Copilot editor extensions poll. It
+// accepts the GitHub token of any Copilot-enabled account, so we reuse a login
+// that's already on this Mac (Copilot editor plugin or GitHub CLI), read-only.
+let COPILOT_USAGE_URL    = "https://api.github.com/copilot_internal/user"
+let GH_KEYCHAIN_SERVICE  = "gh:github.com"
+let COPILOT_CONFIG_DIR   = (NSHomeDirectory() as NSString).appendingPathComponent(".config/github-copilot")
+let GH_HOSTS_PATH        = (NSHomeDirectory() as NSString).appendingPathComponent(".config/gh/hosts.yml")
+
 let GITHUB_URL  = "https://github.com/stavrop/ai-usage-monitor"
 let PRIVACY_URL = "https://stavrop.github.io/ai-usage-monitor/privacy.html"
 let TERMS_URL   = "https://stavrop.github.io/ai-usage-monitor/terms.html"
@@ -37,6 +45,7 @@ enum Settings {
         d.register(defaults: [
             "provider.anthropic.enabled": true,
             "provider.openai.enabled": true,
+            "provider.copilot.enabled": true,
             "refreshIntervalMinutes": 10,
             "alertThresholdPercent": 90,
         ])
@@ -102,14 +111,15 @@ struct Credit {
 
 /// A service we can report usage for. The app shows a section per provider and
 /// only for providers whose credentials are actually present on this Mac, so a
-/// Claude-only or ChatGPT-only machine sees exactly one section.
+/// machine with a single provider signed in sees exactly one section.
 enum ProviderID: String, CaseIterable {
-    case anthropic, openai
+    case anthropic, openai, copilot
 
     var displayName: String {
         switch self {
         case .anthropic: return "Claude"
         case .openai:    return "ChatGPT"
+        case .copilot:   return "Copilot"
         }
     }
 
@@ -118,6 +128,7 @@ enum ProviderID: String, CaseIterable {
         switch self {
         case .anthropic: return "C"
         case .openai:    return "G"
+        case .copilot:   return "P"
         }
     }
 }
@@ -126,6 +137,8 @@ enum ProviderID: String, CaseIterable {
 struct Bucket {
     let label: String
     let limit: Limit
+    /// Optional count shown before the reset time, e.g. "45/300 used".
+    var detail: String? = nil
 }
 
 /// Everything we render for a single provider.
@@ -554,6 +567,235 @@ func fetchOpenAIUsage(_ auth: CodexAuth,
     }.resume()
 }
 
+// MARK: - GitHub Copilot credentials
+
+/// A GitHub OAuth token plus where it came from (for the settings pane).
+///
+/// Like Codex, these are READ only: GitHub tokens from the CLI and the editor
+/// plugins don't expire on a timer, and their owners manage them. A revoked
+/// token is reported, never replaced.
+struct GitHubAuth {
+    let token: String
+    let source: String
+}
+
+/// Pull a token out of a credential file. Understands the Copilot editor
+/// plugins' apps.json / hosts.json ({"github.com…": {"oauth_token": …}}), the
+/// GitHub CLI's hosts.yml (`oauth_token: …`), and a bare token on its own.
+func parseGitHubTokenFile(_ text: String) -> String? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let data = trimmed.data(using: .utf8),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        // Prefer github.com entries over GitHub Enterprise hosts.
+        let entries = obj.sorted { a, b in
+            a.key.hasPrefix("github.com") && !b.key.hasPrefix("github.com")
+        }
+        for (_, v) in entries {
+            if let d = v as? [String: Any], let t = d["oauth_token"] as? String, !t.isEmpty { return t }
+        }
+        return nil
+    }
+    // gh hosts.yml: only present when gh was set to store tokens in plaintext.
+    for line in trimmed.components(separatedBy: .newlines) {
+        let l = line.trimmingCharacters(in: .whitespaces)
+        if l.hasPrefix("oauth_token:") {
+            let t = l.dropFirst("oauth_token:".count).trimmingCharacters(in: .whitespaces)
+            if !t.isEmpty { return t }
+        }
+    }
+    if !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace || $0 == ":" }) { return trimmed }
+    return nil
+}
+
+/// The GitHub CLI stores its token through go-keyring, which may wrap the value
+/// as "go-keyring-base64:<b64>" or "go-keyring-encoded:<hex>".
+func decodeGoKeyring(_ v: String) -> String {
+    if v.hasPrefix("go-keyring-base64:"),
+       let d = Data(base64Encoded: String(v.dropFirst("go-keyring-base64:".count))),
+       let s = String(data: d, encoding: .utf8) { return s }
+    if v.hasPrefix("go-keyring-encoded:") {
+        let hex = Array(v.dropFirst("go-keyring-encoded:".count))
+        var bytes: [UInt8] = []
+        var i = 0
+        while i + 1 < hex.count, let b = UInt8(String(hex[i...i + 1]), radix: 16) { bytes.append(b); i += 2 }
+        if let s = String(bytes: bytes, encoding: .utf8) { return s }
+    }
+    return v
+}
+
+/// nil when neither a Copilot editor plugin nor the GitHub CLI is signed in —
+/// in which case we don't show a Copilot section at all. Order: a custom path,
+/// then the Copilot plugins' own token, then the GitHub CLI's.
+func readGitHubAuth() -> GitHubAuth? {
+    if let path = Settings.customPath(.copilot) {
+        guard let data = FileManager.default.contents(atPath: path),
+              let text = String(data: data, encoding: .utf8),
+              let t = parseGitHubTokenFile(text) else { return nil }
+        return GitHubAuth(token: t, source: path)
+    }
+    for name in ["apps.json", "hosts.json"] {
+        let path = (COPILOT_CONFIG_DIR as NSString).appendingPathComponent(name)
+        if let data = FileManager.default.contents(atPath: path),
+           let text = String(data: data, encoding: .utf8),
+           let t = parseGitHubTokenFile(text) {
+            return GitHubAuth(token: t, source: path)
+        }
+    }
+    let (code, out, _) = runProcess("/usr/bin/security",
+        ["find-generic-password", "-s", GH_KEYCHAIN_SERVICE, "-w"])
+    if code == 0 {
+        let t = decodeGoKeyring(out.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !t.isEmpty { return GitHubAuth(token: t, source: "Keychain · \(GH_KEYCHAIN_SERVICE) (GitHub CLI)") }
+    }
+    if let data = FileManager.default.contents(atPath: GH_HOSTS_PATH),
+       let text = String(data: data, encoding: .utf8),
+       let t = parseGitHubTokenFile(text) {
+        return GitHubAuth(token: t, source: GH_HOSTS_PATH)
+    }
+    return nil
+}
+
+/// Where the Copilot token would be read from, for display in settings.
+func copilotSource() -> String {
+    readGitHubAuth()?.source ?? Settings.customPath(.copilot)
+        ?? "\(COPILOT_CONFIG_DIR) or GitHub CLI"
+}
+
+// MARK: - GitHub Copilot usage fetch
+
+/// The token is valid but the account has no Copilot (or no metered quota) —
+/// treated like "not signed in", so a plain `gh` user sees no Copilot section.
+struct CopilotNotEnabled: Error {}
+
+/// Parse "2026-12-01T00:00:00.000Z", or the date-only "2026-12-01" (UTC).
+func parseCopilotReset(_ obj: [String: Any]) -> Date? {
+    if let d = parseDate(obj["quota_reset_date_utc"]) { return d }
+    for key in ["quota_reset_date", "limited_user_reset_date"] {
+        guard let s = obj[key] as? String else { continue }
+        if let d = parseDate(s) { return d }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        if let d = f.date(from: s) { return d }
+    }
+    return nil
+}
+
+func copilotLabel(_ id: String) -> String {
+    switch id {
+    case "premium_interactions": return "Premium requests"
+    case "chat":                 return "Chat"
+    case "completions":          return "Completions"
+    default:                     return id.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+func fmtCount(_ n: Double) -> String {
+    let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 0
+    return f.string(from: NSNumber(value: n)) ?? "\(Int(n))"
+}
+
+/// Turn the /copilot_internal/user response into bars: one per metered quota
+/// (premium requests, chat, completions), skipping unlimited ones. nil when
+/// nothing is metered — no Copilot, or a plan where everything is unlimited.
+func parseCopilotUsage(_ obj: [String: Any]) -> ProviderUsage? {
+    let reset = parseCopilotReset(obj)
+    var buckets: [Bucket] = []
+    var overage: [String] = []
+
+    if let snaps = obj["quota_snapshots"] as? [String: Any] {
+        // Fixed order so the menu doesn't reshuffle between polls.
+        let known = ["premium_interactions", "chat", "completions"]
+        let ids = known.filter { snaps[$0] != nil } + snaps.keys.filter { !known.contains($0) }.sorted()
+        for id in ids {
+            guard let q = snaps[id] as? [String: Any] else { continue }
+            // Unlimited buckets (e.g. chat on paid plans) and ones the plan
+            // doesn't include (entitlement 0) have nothing to draw.
+            if (q["unlimited"] as? Bool) == true { continue }
+            guard let ent = (q["entitlement"] as? NSNumber)?.doubleValue, ent > 0 else { continue }
+            let remaining = (q["remaining"] as? NSNumber)?.doubleValue
+                ?? (q["quota_remaining"] as? NSNumber)?.doubleValue ?? ent
+            let pctLeft = (q["percent_remaining"] as? NSNumber)?.doubleValue
+                ?? remaining / ent * 100
+            let used = max(0, ent - remaining)
+            var bucketReset = reset
+            if let at = (q["quota_reset_at"] as? NSNumber)?.doubleValue, at > 0 {
+                bucketReset = Date(timeIntervalSince1970: at)
+            }
+            buckets.append(Bucket(label: copilotLabel(id),
+                                  limit: Limit(percent: Int((100 - pctLeft).rounded()), resetsAt: bucketReset),
+                                  detail: "\(fmtCount(used))/\(fmtCount(ent)) used"))
+            if let o = (q["overage_count"] as? NSNumber)?.doubleValue, o > 0 {
+                overage.append("\(fmtCount(o)) \(copilotLabel(id).lowercased())")
+            }
+        }
+    } else if let monthly = obj["monthly_quotas"] as? [String: Any],
+              let left = obj["limited_user_quotas"] as? [String: Any] {
+        // Older Copilot Free shape: totals and remaining counts, no percentages.
+        for id in ["chat", "completions"] {
+            guard let ent = (monthly[id] as? NSNumber)?.doubleValue, ent > 0 else { continue }
+            let remaining = (left[id] as? NSNumber)?.doubleValue ?? ent
+            let used = max(0, ent - remaining)
+            buckets.append(Bucket(label: copilotLabel(id),
+                                  limit: Limit(percent: Int((used / ent * 100).rounded()), resetsAt: reset),
+                                  detail: "\(fmtCount(used))/\(fmtCount(ent)) used"))
+        }
+    }
+    // No buckets: either no Copilot, or a plan with nothing metered (all unlimited).
+    guard !buckets.isEmpty else { return nil }
+    let login = obj["login"] as? String
+    let plan = (obj["copilot_plan"] as? String) ?? (obj["access_type_sku"] as? String)
+    let account = [login, plan.map { "plan: \($0)" }].compactMap { $0 }.joined(separator: " · ")
+    return ProviderUsage(provider: .copilot,
+                         buckets: buckets,
+                         headline: buckets.first?.limit,
+                         credit: nil,
+                         creditLabel: "",
+                         note: overage.isEmpty ? nil : "Overage: \(overage.joined(separator: ", "))",
+                         accountLabel: account.isEmpty ? nil : account)
+}
+
+func fetchCopilotUsage(_ auth: GitHubAuth,
+                       completion: @escaping (Result<ProviderUsage, Error>) -> Void) {
+    var req = URLRequest(url: URL(string: COPILOT_USAGE_URL)!)
+    req.setValue("token \(auth.token)", forHTTPHeaderField: "Authorization")
+    req.setValue("application/json", forHTTPHeaderField: "Accept")
+    URLSession.shared.dataTask(with: req) { data, resp, err in
+        if let err = err { completion(.failure(err)); return }
+        guard let http = resp as? HTTPURLResponse else {
+            completion(.failure(CredError.badFormat)); return
+        }
+        if http.statusCode == 401 {
+            completion(.failure(HTTPError(status: 401, retryAfter: nil))); return
+        }
+        // 403/404: a valid GitHub login without Copilot. GitHub also answers a
+        // primary rate limit with 403, so only treat it as "no Copilot" when the
+        // rate-limit headers don't say we're out of requests.
+        if http.statusCode == 404 ||
+           (http.statusCode == 403 && http.value(forHTTPHeaderField: "x-ratelimit-remaining") != "0") {
+            completion(.failure(CopilotNotEnabled())); return
+        }
+        guard (200...299).contains(http.statusCode) else {
+            var ra = parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+            if ra == nil, let reset = (http.value(forHTTPHeaderField: "x-ratelimit-reset")).flatMap(Double.init) {
+                ra = max(0, reset - Date().timeIntervalSince1970)
+            }
+            // Report a primary rate limit (403 + remaining 0) as a 429 so it backs off.
+            let status = http.statusCode == 403 ? 429 : http.statusCode
+            completion(.failure(HTTPError(status: status, retryAfter: ra))); return
+        }
+        guard let data = data,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            completion(.failure(CredError.badFormat)); return
+        }
+        guard let usage = parseCopilotUsage(obj) else {
+            completion(.failure(CopilotNotEnabled())); return
+        }
+        completion(.success(usage))
+    }.resume()
+}
+
 // MARK: - Formatting
 
 /// Compact relative reset for the menu bar title, e.g. "4h12m", "37m", "2d3h".
@@ -825,7 +1067,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var thresholdField: NSTextField!
 
     convenience init() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 400),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 500),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "AI Usage Monitor Settings"
@@ -881,8 +1123,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tr.orientation = .horizontal; tr.spacing = 8
         stack.addArrangedSubview(tr)
 
-        let hint = label("Credentials come from Claude Code and the ChatGPT app / Codex CLI. "
-                       + "This app never signs you in and never writes ~/.codex/auth.json.",
+        let hint = label("Credentials come from Claude Code, the ChatGPT app / Codex CLI, and a "
+                       + "Copilot editor plugin or the GitHub CLI. This app never signs you in and "
+                       + "never writes ~/.codex/auth.json or your GitHub login.",
                          size: 11, color: .secondaryLabelColor)
         hint.lineBreakMode = .byWordWrapping
         hint.usesSingleLineMode = false
@@ -954,6 +1197,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             case .openai:
                 detected = readCodexAuth() != nil
                 source = codexAuthPath()
+            case .copilot:
+                detected = readGitHubAuth() != nil
+                source = copilotSource()
             }
             let enabled = Settings.isEnabled(id)
             let sl = statusLabels[id]
@@ -995,9 +1241,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = id == .openai
-            ? "Choose the Codex auth.json to read (read-only)."
-            : "Choose a JSON file holding the Claude credential."
+        panel.showsHiddenFiles = true
+        switch id {
+        case .anthropic: panel.message = "Choose a JSON file holding the Claude credential."
+        case .openai:    panel.message = "Choose the Codex auth.json to read (read-only)."
+        case .copilot:   panel.message = "Choose a GitHub token file: Copilot apps.json/hosts.json, gh hosts.yml, or a bare token (read-only)."
+        }
         panel.begin { [weak self] resp in
             guard resp == .OK, let url = panel.url else { return }
             Settings.setCustomPath(id, url.path)
@@ -1039,8 +1288,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var usageByProvider: [ProviderID: ProviderUsage] = [:]
     var errorByProvider: [ProviderID: String] = [:]
     var lastUpdated: Date?
-    // Rate-limit backoff, tracked per provider: the two services rate-limit
-    // independently, so a 429 from one must not slow polling of the other.
+    // Rate-limit backoff, tracked per provider: the services rate-limit
+    // independently, so a 429 from one must not slow polling of the others.
     var backoffAttempt: [ProviderID: Int] = [:]
     var retryWork: [ProviderID: DispatchWorkItem] = [:]
     // Tracks the reset time we last alerted for, per bucket, so we fire once
@@ -1049,7 +1298,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func maybeAlert(_ provider: ProviderID, _ name: String, _ limit: Limit?) {
         guard let l = limit else { return }
-        // Key by provider too, so Claude's and ChatGPT's identically-named
+        // Key by provider too, so identically-named buckets across providers
         // buckets can't suppress each other's notifications.
         let key = "\(provider.rawValue).\(name)"
         if l.percent < Settings.alertThreshold {
@@ -1200,6 +1449,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         switch provider {
         case .anthropic: refreshAnthropic()
         case .openai:    refreshOpenAI()
+        case .copilot:   refreshCopilot()
         }
     }
 
@@ -1234,6 +1484,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         loadOpenAI(auth)
+    }
+
+    func refreshCopilot() {
+        guard let auth = readGitHubAuth() else {
+            noteMissing(.copilot, "Not signed in to GitHub Copilot or the GitHub CLI")
+            return
+        }
+        fetchCopilotUsage(auth) { [weak self] result in
+            guard let self = self else { return }
+            if case .failure(let err) = result, err is CopilotNotEnabled {
+                self.noteMissing(.copilot, "No metered Copilot quota on this GitHub account")
+                return
+            }
+            self.handle(.copilot, result) {
+                self.softError(.copilot, "GitHub auth failed — run `gh auth login` or re-sign in to Copilot")
+            }
+        }
     }
 
     /// Shared result handling. `onAuthFailure` runs for a 401, which each provider
@@ -1309,11 +1576,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 menu.addItem(item)
             }
 
-            func bucket(_ label: String, _ limit: Limit) {
+            func bucket(_ label: String, _ limit: Limit, _ detail: String?) {
                 let item = NSMenuItem()
                 item.isEnabled = false
+                let reset = "resets \(fmtReset(limit.resetsAt))"
                 item.view = UsageRowView(label: label, percent: limit.percent,
-                                         resetText: "resets \(fmtReset(limit.resetsAt))")
+                                         resetText: detail.map { "\($0) · \(reset)" } ?? reset)
                 menu.addItem(item)
             }
 
@@ -1335,7 +1603,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                 if let u = self.usageByProvider[id] {
                     for b in u.buckets {
-                        bucket(b.label, b.limit)
+                        bucket(b.label, b.limit, b.detail)
                     }
                     if let c = u.credit {
                         let used = fmtMoney(c.usedMinor, currency: c.currency, exponent: c.exponent)

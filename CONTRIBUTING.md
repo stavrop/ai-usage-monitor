@@ -5,12 +5,15 @@ Bug reports, fixes, and focused features are welcome.
 
 ## Ground rules
 
-- **It's an unofficial tool.** The app reads an undocumented Anthropic usage
-  endpoint and reuses the public Claude Code OAuth client id. Please keep
-  contributions scoped to showing a user *their own* usage. Nothing that scrapes,
-  automates at scale, or risks account safety or abuses Anthropic's services.
-- **Never log or transmit secrets.** The OAuth token from the Keychain must never
-  be printed or sent anywhere but Anthropic's own hosts.
+- **It's an unofficial tool.** The app reads undocumented usage endpoints
+  (Anthropic, ChatGPT, GitHub Copilot) and reuses the public Claude Code OAuth
+  client id. Please keep contributions scoped to showing a user *their own* usage.
+  Nothing that scrapes, automates at scale, or risks account safety or abuses any
+  provider's services.
+- **Never log or transmit secrets.** Each provider's token must never be printed
+  or sent anywhere but that provider's own hosts (Claude → Anthropic, Codex →
+  `chatgpt.com`, GitHub → `api.github.com`). Credentials other tools own (Codex,
+  GitHub) are read-only: never write, refresh, or copy them.
 - Be kind in issues and reviews.
 
 ## Prerequisites

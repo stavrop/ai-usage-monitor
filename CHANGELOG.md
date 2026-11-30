@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **GitHub Copilot** as a third provider (badge `P` in the menu bar). Shows the
+  monthly quotas your plan meters (premium requests; chat and completions on
+  Copilot Free) with used/total counts, overage, and the reset date. Reuses an
+  existing GitHub login, read-only: a Copilot editor plugin's
+  `~/.config/github-copilot/apps.json`, the GitHub CLI's Keychain item, or a
+  custom path. GitHub accounts without Copilot are hidden, not shown as errors.
+- README, `SECURITY.md`, `PRIVACY.md`, `TERMS.md`, and the landing page now cover
+  Copilot and the GitHub token it reads.
+
 ### Changed
 - The privacy policy and terms now live on https://www.georgiosstavropoulos.com (`/privacy#ai-usage-limits-macos`, `/terms#ai-usage-limits-macos`); the old `docs/privacy.html` and `docs/terms.html` redirect there, and `PRIVACY.md` and `TERMS.md` point to the new pages.
 

@@ -17,6 +17,13 @@ hobby project, not a commercial product).
   when it expires, and writes the refreshed token back to that same item.
 - It sends that token **only** to Anthropic's own hosts
   (`api.anthropic.com`, `platform.claude.com`) to read your usage.
+- It **reads** (never writes) the ChatGPT/Codex credential at
+  `~/.codex/auth.json` and sends it only to `chatgpt.com`.
+- It **reads** (never writes) a GitHub token for Copilot — from a Copilot editor
+  plugin's `~/.config/github-copilot/apps.json` / `hosts.json`, the GitHub CLI's
+  Keychain item (`gh:github.com`), or gh's `~/.config/gh/hosts.yml` — and sends
+  it only to `api.github.com`. Note that a GitHub CLI token usually carries broad
+  scopes (e.g. `repo`); the app only ever uses it for one read-only GET.
 - It stores nothing else and contains no telemetry, analytics, or third-party
   network calls.
 
@@ -24,7 +31,7 @@ hobby project, not a commercial product).
 
 - The bundled OAuth client id is the **public** Claude Code client id; it is not
   a secret and grants nothing on its own.
-- The usage endpoint it calls is **undocumented** and may change or disappear
+- The usage endpoints it calls are **undocumented** and may change or disappear
   without notice. This is an unofficial tool — see the README disclaimer.
 - Because it can read and rewrite the Claude Code credential, only run builds you
   trust. Building from source (the documented path) lets you audit exactly what
