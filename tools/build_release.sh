@@ -53,7 +53,10 @@ else
   : "${ASC_ISSUER_ID:?set ASC_ISSUER_ID}"
   : "${ASC_KEY_PATH:?set ASC_KEY_PATH}"
   KEYDIR="$HOME/.appstoreconnect/private_keys"; mkdir -p "$KEYDIR"
-  CLEAN_KEY="$KEYDIR/AuthKey_${ASC_KEY_ID}.p8"; cp "$ASC_KEY_PATH" "$CLEAN_KEY"
+  CLEAN_KEY="$KEYDIR/AuthKey_${ASC_KEY_ID}.p8"
+  # cp exits non-zero when source and destination are the same file, which
+  # aborted the release under `set -e` when the key already lived in KEYDIR.
+  [ "$ASC_KEY_PATH" -ef "$CLEAN_KEY" ] || cp "$ASC_KEY_PATH" "$CLEAN_KEY"
   xcrun notarytool submit "$ZIP" \
     --key "$CLEAN_KEY" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
 fi

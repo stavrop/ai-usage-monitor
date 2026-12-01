@@ -18,12 +18,12 @@
 # notability threshold — roughly 75 stars (or comparable forks/watchers). See
 # https://docs.brew.sh/Acceptable-Casks#rejected-casks
 cask "ai-usage-monitor" do
-  version "0.3.1"
-  sha256 "212176ce0f92cf773c37a7ab45988ab4afeaa21e94745535f972518059bbe591"
+  version "0.4.0"
+  sha256 "b8d4d36ceb86916908aa8848c98257690a40cfb540019e6c0965bc5581204287"
 
   url "https://github.com/stavrop/ai-usage-monitor/releases/download/v#{version}/ClaudeUsage.zip"
   name "AI Usage Monitor"
-  desc "Menu bar app showing Claude and ChatGPT usage limits"
+  desc "Menu bar app showing Claude, ChatGPT and GitHub Copilot usage limits"
   homepage "https://github.com/stavrop/ai-usage-monitor"
 
   depends_on macos: :monterey

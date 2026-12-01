@@ -24,8 +24,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>AI Usage Monitor</string>
     <key>CFBundleIdentifier</key><string>com.local.claudeusage</string>
-    <key>CFBundleVersion</key><string>0.3.1</string>
-    <key>CFBundleShortVersionString</key><string>0.3.1</string>
+    <key>CFBundleVersion</key><string>0.4.0</string>
+    <key>CFBundleShortVersionString</key><string>0.4.0</string>
     <key>CFBundleExecutable</key><string>$APP_NAME</string>
     <key>CFBundleIconFile</key><string>ClaudeUsage</string>
     <key>CFBundlePackageType</key><string>APPL</string>

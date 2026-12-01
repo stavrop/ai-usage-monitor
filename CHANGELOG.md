@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Added
 - **GitHub Copilot** as a third provider (badge `P` in the menu bar). Shows the
   monthly quotas your plan meters (premium requests; chat and completions on
@@ -130,7 +132,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sign + notarize + staple), launch-at-login template, and an original
   CoreGraphics app icon.
 
-[Unreleased]: https://github.com/stavrop/ai-usage-monitor/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/stavrop/ai-usage-monitor/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/stavrop/ai-usage-monitor/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/stavrop/ai-usage-monitor/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/stavrop/ai-usage-monitor/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/stavrop/ai-usage-monitor/compare/v0.2.2...v0.2.3
